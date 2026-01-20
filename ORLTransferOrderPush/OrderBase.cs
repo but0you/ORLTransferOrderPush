@@ -74,12 +74,12 @@ namespace ORLTransferOrderPush
                                 int row = 1;
                                 if (i > 0)
                                 {
-                                    row = i * 100 + 1;
+                                    row = i * batchSize + 1;
                                 }
                                 orderData.version_date_time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");//数据日期
                                 orderData.total_data_count = ORLOrderDetailsResult.Count();//订单传输总数
                                 orderData.start_row = row;//开始行
-                                orderData.current_data_count = 100;//当前传输订单数量.
+                                orderData.current_data_count = batchSize;//当前传输订单数量.
 
                                 string Order_date = string.Empty;//订单日期
                                 string Outbound_date = string.Empty;//出库日期
@@ -177,6 +177,9 @@ namespace ORLTransferOrderPush
                             {
                                 string R = JsonHelper.SerializeObject(orderData);
                                 R = R.Replace("+", "");
+                                R = R.Replace("&", "");
+                                R = R.Replace("·", "");
+                                R = R.Replace("!", "");
                                 string DigitalSignature = string.Empty;
                                 string UncodedText = string.Empty;//未编码文本
                                 string EncodedText = string.Empty;//已编码文本
