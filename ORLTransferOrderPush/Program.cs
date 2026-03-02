@@ -30,6 +30,13 @@ namespace ORLTransferOrderPush
             //OrderBase.IntransitInventoryReceive();
 
             #endregion
+
+            #region 4.在库库存接入接口 补传
+
+            //按需执行
+            //OrderBase.OnhandInventoryReceiveReUpload();
+
+            #endregion
         }
     }
 }

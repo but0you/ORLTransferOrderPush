@@ -235,5 +235,23 @@ namespace ORLTransferOrderPush.Dao
             }
 
         }
+
+        /// <summary>
+        /// 获取 ORL OnhandInventory 信息 补传
+        /// </summary>
+        /// <returns></returns>
+        public IEnumerable<OMS_OnhandInventory> GetORLOnhandInventoryDetailsReUpload()
+        {
+            try
+            {
+                SqlParameter[] paras = new SqlParameter[] { };
+                DataTable dt = DBHelper.GetTable("Proc_GetORLOnhandInventoryDetailsReUpload", paras, CommandType.StoredProcedure);
+                return dt.ConvertToEntityCollection<OMS_OnhandInventory>();
+            }
+            catch
+            {
+                return null;
+            }
+        }
     }
 }

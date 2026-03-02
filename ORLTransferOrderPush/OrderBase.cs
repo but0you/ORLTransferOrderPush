@@ -1218,6 +1218,328 @@ namespace ORLTransferOrderPush
             }
         }
         #endregion
-        
+
+        /// <summary>
+        /// 在库库存接入接口 补传
+        /// </summary>
+        /// <returns></returns>
+        public static string OnhandInventoryReceiveReUpload()
+        {
+            string result = string.Empty;
+            string isOK = string.Empty;
+            long timestamp = ConvertToTimestamp(DateTime.Now);
+
+            try
+            {
+                //OnhandInventoryDetails 数据信息来源
+                IEnumerable<OMS_OnhandInventory> ORLOnhandInventoryDetailsResult = accessor.GetORLOnhandInventoryDetailsReUpload();
+                if (ORLOnhandInventoryDetailsResult != null && ORLOnhandInventoryDetailsResult.Any())
+                {
+                    if (ORLOnhandInventoryDetailsResult.Count() > 100)
+                    {
+                        int batchSize = 100;
+                        //获取总批次
+                        int totalBatches = (int)Math.Ceiling((double)ORLOnhandInventoryDetailsResult.Count() / batchSize);
+                        for (int i = 0; i < totalBatches; i++)
+                        {
+                            string UUID = System.Guid.NewGuid().ToString("N");
+
+                            OnhandInventory OnhandInventoryData = new OnhandInventory();
+                            List<OnhandInventoryDetails> data_list = new List<OnhandInventoryDetails>();
+                            //List<AddORLOrderPushState> orderPushData = new List<AddORLOrderPushState>();
+
+                            List<ORLOnhandInventoryDataPush> OnhandInventoryPushData = new List<ORLOnhandInventoryDataPush>();
+                            OnhandInventoryData.data_list = new List<OnhandInventoryDetails>();
+
+                            var batchData = ORLOnhandInventoryDetailsResult.Skip(i * batchSize).Take(batchSize);
+                            foreach (var value in batchData)
+                            {
+                                //获取行数
+                                int row = 1;
+                                if (i > 0)
+                                {
+                                    row = i * 100 + 1;
+                                }
+                                OnhandInventoryData.version_date_time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");//数据日期
+                                OnhandInventoryData.total_data_count = ORLOnhandInventoryDetailsResult.Count();//订单传输总数
+                                OnhandInventoryData.start_row = row;//开始行
+                                OnhandInventoryData.current_data_count = 100;//当前传输订单数量.
+
+                                string Expire_date = string.Empty;//有效期
+                                if (!string.IsNullOrEmpty(value.expire_date))
+                                {
+                                    Expire_date = Convert.ToDateTime(value.expire_date).ToString("yyyy-MM-dd");
+                                }
+                                OnhandInventoryData.data_list.Add(new OnhandInventoryDetails()
+                                {
+                                    sku_code = value.sku_code,
+                                    expire_date = Expire_date,
+                                    location_code = value.location_code,
+                                    sku_batch = value.sku_batch,
+                                    inventory_status = value.inventory_status,
+                                    inventory_qty = value.inventory_qty,
+                                    level = value.level
+                                });
+
+                                //将推送成功数据进行存储
+                                OnhandInventoryPushData.Add(new ORLOnhandInventoryDataPush
+                                {
+                                    id = 0,
+                                    sku_code = value.sku_code,
+                                    expire_date = Convert.ToDateTime(value.expire_date),
+                                    location_code = value.location_code,
+                                    sku_batch = value.sku_batch,
+                                    inventory_status = int.Parse(value.inventory_status),
+                                    inventory_qty = value.inventory_qty,
+                                    level = value.level,
+                                    createDate = DateTime.Now,
+                                    status = "Y",
+                                    pushDate = DateTime.Now
+                                });
+
+                                //orderPushData.Add(new AddORLOrderPushState()
+                                //{
+                                //    api_name = "在库库存接入接口",
+                                //    inventory_ID = value.Id,
+                                //    push_Status = "已推送",
+                                //    push_Date = DateTime.Now,
+                                //    creator = "ORLapi",
+                                //    createTime = DateTime.Now
+                                //});
+                            }
+
+                            string R = JsonHelper.SerializeObject(OnhandInventoryData);
+                            R = R.Replace("+", "");
+
+                            string DigitalSignature = string.Empty;//数字签名
+                            string UncodedText = string.Empty;//未编码文本
+                            string EncodedText = string.Empty;//已编码文本
+
+                            //注意:生成数字签名的时候如果含有+号,则会返回签名无效,
+                            //所以需要设置循环直到生成的数字签名不含有+号才能进行数据推送
+                            do
+                            {
+                                timestamp = ConvertToTimestamp(DateTime.Now);
+                                //将业务报文+时间戳+校验码组合成需加密的字符串(注意顺序)
+                                UncodedText = R + timestamp + checkWord;
+                                //因业务报文中可能包含加号、空格等特殊字符，需要urlEnCode处理
+                                EncodedText = WebUtility.UrlEncode(UncodedText);
+                                EncodedText = EncodedText.Replace("(", "%28").Replace(")", "%29");
+                                using (MD5 md5 = MD5.Create())
+                                {
+                                    byte[] bytes = md5.ComputeHash(Encoding.UTF8.GetBytes(EncodedText));
+
+                                    //通过 BASE64 生成数字签名
+                                    DigitalSignature = Convert.ToBase64String(bytes);
+                                }
+
+                            } while (DigitalSignature.Contains("+"));
+
+                            Dictionary<string, string> ORLOIRequestSF = new Dictionary<string, string>(6);
+                            ORLOIRequestSF.Add("partnerID", partnerID);
+                            ORLOIRequestSF.Add("timestamp", Convert.ToString(timestamp));
+                            ORLOIRequestSF.Add("serviceCode", "FZYC");
+                            ORLOIRequestSF.Add("requestID", UUID);
+                            ORLOIRequestSF.Add("msgData", R);
+                            ORLOIRequestSF.Add("msgDigest", DigitalSignature);
+                            result = HttpUtil.Post(Onhand_InventoryUrl, ORLOIRequestSF);
+
+                            var SFReceiptObj = JsonHelper.DeserializeJsonToObject<AuthRequest>(result);
+                            var SFReceiptObjSublayer = JsonHelper.DeserializeJsonToObject<apiResultData>(SFReceiptObj.apiResultData);
+
+                            if (SFReceiptObj.apiResultCode == "A0001" && SFReceiptObjSublayer.ok == true)
+                            {
+                                //DataTable orderPushDT = EnumerableExtension.ToDataTable(orderPushData);
+                                //var response = new OrderAccessor().AddORLOrderPushState(orderPushDT);
+                                DataTable onhandInventoryPushDT = EnumerableExtension.ToDataTable(OnhandInventoryPushData);
+                                var responseOI = new OrderAccessor().AddORLOnhandInventoryPushData(onhandInventoryPushDT);
+
+                            }
+
+                            #region 请求日志记录
+
+                            LogInfo log = new LogInfo();
+                            log.CustomerOrderNumber = "数据批量推送";
+                            log.requestTime = DateTime.Now;
+                            log.responseTime = DateTime.Now.AddSeconds(2);
+                            log.requestName = "OnhandInventoryReceive" + "_" + "在库库存接入接口";
+                            log.requestJsonMessage = R;
+                            log.requestUncodedText = UncodedText;
+                            log.requestEncodedText = EncodedText;
+                            log.requestDigitalSignature = DigitalSignature;
+                            log.SQLStoredProcedureName = "Proc_GetORLOnhandInventoryDetailsReUpload(RunBowOMS)";
+                            if (SFReceiptObj.apiResultCode == "A0001" && SFReceiptObjSublayer.ok == true)
+                            {
+                                log.responseMessage = SFReceiptObjSublayer.message;
+                                log.IsAbnormal = "请求成功";
+                            }
+                            else
+                            {
+                                log.responseMessage = SFReceiptObj.apiErrorMsg;
+                                log.IsAbnormal = "请求异常";
+                            }
+                            FoundStandardLogToTxt(log);
+
+                            #endregion
+                        }
+                    }
+                    else
+                    {
+                        string UUID = System.Guid.NewGuid().ToString("N");
+
+                        OnhandInventory OnhandInventoryData = new OnhandInventory();
+                        List<OnhandInventoryDetails> data_list = new List<OnhandInventoryDetails>();
+                        //List<AddORLOrderPushState> orderPushData = new List<AddORLOrderPushState>();
+                        List<ORLOnhandInventoryDataPush> OnhandInventoryPushData = new List<ORLOnhandInventoryDataPush>();
+                        OnhandInventoryData.data_list = new List<OnhandInventoryDetails>();
+
+                        OnhandInventoryData.version_date_time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");//数据日期
+                        OnhandInventoryData.total_data_count = ORLOnhandInventoryDetailsResult.Count();//订单传输总数
+                        OnhandInventoryData.start_row = 1;//开始行
+                        OnhandInventoryData.current_data_count = ORLOnhandInventoryDetailsResult.Count();//当前传输订单数量.
+
+                        foreach (var value in ORLOnhandInventoryDetailsResult)
+                        {
+                            string Expire_date = string.Empty;//有效期
+                            if (!string.IsNullOrEmpty(value.expire_date))
+                            {
+                                Expire_date = Convert.ToDateTime(value.expire_date).ToString("yyyy-MM-dd");
+                            }
+                            OnhandInventoryData.data_list.Add(new OnhandInventoryDetails()
+                            {
+                                sku_code = value.sku_code,
+                                expire_date = Expire_date,
+                                location_code = value.location_code,
+                                sku_batch = value.sku_batch,
+                                inventory_status = value.inventory_status,
+                                inventory_qty = value.inventory_qty,
+                                level = value.level
+                            });
+
+                            //将推送成功数据进行存储
+                            OnhandInventoryPushData.Add(new ORLOnhandInventoryDataPush
+                            {
+                                id = 0,
+                                sku_code = value.sku_code,
+                                expire_date = Convert.ToDateTime(value.expire_date),
+                                location_code = value.location_code,
+                                sku_batch = value.sku_batch,
+                                inventory_status = int.Parse(value.inventory_status),
+                                inventory_qty = value.inventory_qty,
+                                level = value.level,
+                                createDate = DateTime.Now,
+                                status = "Y",
+                                pushDate = DateTime.Now
+                            });
+
+                            //orderPushData.Add(new AddORLOrderPushState()
+                            //{
+                            //    api_name = "在库库存接入接口",
+                            //    inventory_ID = value.Id,
+                            //    push_Status = "已推送",
+                            //    push_Date = DateTime.Now,
+                            //    creator = "ORLapi",
+                            //    createTime = DateTime.Now
+                            //});
+                        }
+
+                        string R = JsonHelper.SerializeObject(OnhandInventoryData);
+                        R = R.Replace("+", "");
+
+                        string DigitalSignature = string.Empty;//数字签名
+                        string UncodedText = string.Empty;//未编码文本
+                        string EncodedText = string.Empty;//已编码文本
+
+                        //注意:生成数字签名的时候如果含有+号,则会返回签名无效,
+                        //所以需要设置循环直到生成的数字签名不含有+号才能进行数据推送
+                        do
+                        {
+                            timestamp = ConvertToTimestamp(DateTime.Now); ;
+                            //将业务报文+时间戳+校验码组合成需加密的字符串(注意顺序)
+                            UncodedText = R + timestamp + checkWord;
+                            //因业务报文中可能包含加号、空格等特殊字符，需要urlEnCode处理
+                            EncodedText = WebUtility.UrlEncode(UncodedText);
+                            EncodedText = EncodedText.Replace("(", "%28").Replace(")", "%29");
+                            using (MD5 md5 = MD5.Create())
+                            {
+                                byte[] bytes = md5.ComputeHash(Encoding.UTF8.GetBytes(EncodedText));
+
+                                //通过 BASE64 生成数字签名
+                                DigitalSignature = Convert.ToBase64String(bytes);
+                            }
+
+                        } while (DigitalSignature.Contains("+"));
+
+                        Dictionary<string, string> ORLOIRequestSF = new Dictionary<string, string>(6);
+                        ORLOIRequestSF.Add("partnerID", partnerID);
+                        ORLOIRequestSF.Add("timestamp", Convert.ToString(timestamp));
+                        ORLOIRequestSF.Add("serviceCode", "FZYC");
+                        ORLOIRequestSF.Add("requestID", UUID);
+                        ORLOIRequestSF.Add("msgData", R);
+                        ORLOIRequestSF.Add("msgDigest", DigitalSignature);
+                        result = HttpUtil.Post(Onhand_InventoryUrl, ORLOIRequestSF);
+
+                        var SFReceiptObj = JsonHelper.DeserializeJsonToObject<AuthRequest>(result);
+                        var SFReceiptObjSublayer = JsonHelper.DeserializeJsonToObject<apiResultData>(SFReceiptObj.apiResultData);
+
+                        if (SFReceiptObj.apiResultCode == "A0001" && SFReceiptObjSublayer.ok == true)
+                        {
+                            //DataTable orderPushDT = EnumerableExtension.ToDataTable(orderPushData);
+                            //var response = new OrderAccessor().AddORLOrderPushState(orderPushDT);
+
+                            DataTable onhandInventoryPushDT = EnumerableExtension.ToDataTable(OnhandInventoryPushData);
+                            var responseOI = new OrderAccessor().AddORLOnhandInventoryPushData(onhandInventoryPushDT);
+                        }
+                        #region 请求日志记录
+
+                        LogInfo log = new LogInfo();
+                        log.CustomerOrderNumber = "数据批量推送";
+                        log.requestTime = DateTime.Now;
+                        log.responseTime = DateTime.Now.AddSeconds(2);
+                        log.requestName = "OnhandInventoryReceive" + "_" + "在库库存接入接口";
+                        log.requestJsonMessage = R;
+                        log.requestUncodedText = UncodedText;
+                        log.requestEncodedText = EncodedText;
+                        log.requestDigitalSignature = DigitalSignature;
+                        log.SQLStoredProcedureName = "Proc_GetORLOnhandInventoryDetailsReUpload(RunBowOMS)";
+                        if (SFReceiptObj.apiResultCode == "A0001" && SFReceiptObjSublayer.ok == true)
+                        {
+                            log.responseMessage = SFReceiptObjSublayer.message;
+                            log.IsAbnormal = "请求成功";
+                        }
+                        else
+                        {
+                            log.responseMessage = SFReceiptObj.apiErrorMsg;
+                            log.IsAbnormal = "请求异常";
+                        }
+                        FoundStandardLogToTxt(log);
+
+                        #endregion
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                #region 请求日志记录
+
+                LogInfo log = new LogInfo();
+                log.CustomerOrderNumber = "数据批量推送";
+                log.requestTime = DateTime.Now;
+                log.responseTime = DateTime.Now.AddSeconds(2);
+                log.requestName = "OnhandInventoryReceive" + "_" + "在库库存接入接口";
+                log.requestJsonMessage = e.Message;
+                log.requestUncodedText = "";
+                log.requestEncodedText = "";
+                log.requestDigitalSignature = "";
+                log.responseMessage = "";
+                log.SQLStoredProcedureName = "Proc_GetORLOnhandInventoryDetailsReUpload(RunBowOMS)";
+                log.IsAbnormal = "数据异常";
+                FoundStandardLogToTxt(log);
+
+                #endregion
+            }
+
+            return result;
+        }
     }
 }
